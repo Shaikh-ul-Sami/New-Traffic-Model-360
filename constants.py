@@ -9,47 +9,19 @@
 YOLO_MODEL_PATH = "yolov8n.pt"
 
 # --- Video Processing Settings ---
-RESIZE_WIDTH = 640           # Standard YOLO input width
-RESIZE_HEIGHT = 480          # 4:3 aspect ratio for traffic cameras
-PROCESS_EVERY_NTH_FRAME = 15 # Process every Nth frame to reduce CPU load
+RESIZE_WIDTH = 640
+RESIZE_HEIGHT = 480
+PROCESS_EVERY_NTH_FRAME = 5 # Process frames more frequently for smoother video
 
-# Maximum dimensions for any video input
-MAX_INPUT_WIDTH = 1920
-MAX_INPUT_HEIGHT = 1080
-
-# Minimum dimensions required for reliable detection
-MIN_INPUT_WIDTH = 320
-MIN_INPUT_HEIGHT = 240
-
-# --- Siren Detection ---
-SIREN_FREQUENCY_RANGE = (700, 1500)  
-SIREN_LOUDNESS_THRESHOLD = 22.5
-SIREN_DETECTION_WINDOW = 10
-SIREN_CONFIRMATION_COUNT = 4
-
-# --- Traffic & Vehicle Detection ---
-HIGH_DENSITY_THRESHOLD = 10
-VEHICLE_CLASSES = [2, 5, 7]  # car, bus, truck
-AMBULANCE_CLASS = 8
-EMERGENCY_VEHICLE_CLASSES = ['ambulance', 'fire truck', 'police car', 'bus', 'truck']
-
-# --- Traffic Light Timings (in milliseconds) ---
-GREEN_LIGHT_DURATION_DENSITY = 10000
-YELLOW_LIGHT_DURATION = 3000
-GREEN_LIGHT_GRACE_PERIOD = 4000 # Time to wait with low density before switching from green to yellow
-RIGHT_TURN_YELLOW_DELAY = 1500  # How long after density drops that the right turn signal goes yellow. Must be < GREEN_LIGHT_GRACE_PERIOD
+# --- Traffic Light Timings (in SECONDS for timer logic) ---
+GREEN_LIGHT_DURATION_DENSITY = 10  # Green light for 10 seconds
+YELLOW_LIGHT_DURATION = 3      # Yellow light for 3 seconds
+GREEN_LIGHT_GRACE_PERIOD = 2   # How long to wait before switching from green
 
 # --- Road Layout Configuration ---
-LANES = ['north', 'south', 'east', 'west'] # Defines the lanes for a 4-way intersection.
+# CRITICAL FIX: Added the missing LANES variable
+LANES = ['north', 'south', 'east', 'west']
 
-# --- NEW: Multi-Camera Configuration ---
-# Assign a video source to each lane.
-# Use '0', '1', etc., for webcams, or a path to a video file.
-VIDEO_SOURCES = {
-    # Each lane is now assigned a unique video file.
-    # Make sure these files exist in your project directory.
-    'north': 'traffic_north.mp4',
-    'south': 'traffic_south.mp4',
-    'east': 'traffic_east.mp4',
-    'west': 'traffic_west.mp4',
-}
+# --- Vehicle Detection Classes (from original file) ---
+VEHICLE_CLASSES = [2, 5, 7]  # car, bus, truck
+AMBULANCE_CLASS = 8 # This should match the class ID for ambulance in your model

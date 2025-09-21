@@ -1,259 +1,100 @@
 # d:\Smart Ambulance Traffic\core\traffic_system.py
 
 import time
-import cv2 # Import OpenCV for drawing
-import collections
-from Alerts.telegram_alert import send_alert
+import cv2
 import constants
 
 class TrafficSystem:
     """
-    Encapsulates the entire state and logic for the smart traffic light system.
+    Encapsulates the logic for a timer-based traffic light system
+    that cycles between North-South and East-West phases.
     """
     def __init__(self):
         # --- Color Mapping for Drawing ---
-        self.color_map = {
-            'RED': (0, 0, 255),
-            'YELLOW': (0, 255, 255),
-            'GREEN': (0, 255, 0)
-        }
+        self.color_map = {'RED': (0, 0, 255), 'YELLOW': (0, 255, 255), 'GREEN': (0, 255, 0)}
 
         # --- Core State ---
-        # self.light_state = "RED" # OLD: Single state
+        # A phase can be 'NS_GREEN', 'NS_YELLOW', 'EW_GREEN', 'EW_YELLOW'
+        self.current_phase = 'NS_GREEN'
         self.light_states = {lane: 'RED' for lane in constants.LANES}
-        self.siren_heard = False # Siren is global (heard everywhere)
-        self.density_per_lane = {lane: 0 for lane in constants.LANES}
-        self.high_density_in_lane = {lane: False for lane in constants.LANES}
-        self.ambulance_in_lane = {lane: False for lane in constants.LANES}
-        self.manual_override = False
+        self.phase_timer = time.time() # Timer to track how long a phase has been active
 
-        # --- NEW: State for 4-way intersection ---
-        self.active_phase = 'NS' # Can be 'NS' (North-South) or 'EW' (East-West)
-        self.phase_map = {'NS': ['north', 'south'], 'EW': ['east', 'west']}
+        # Update the initial light states based on the starting phase
+        self._update_lights_for_phase()
 
-        # --- Timers and Counters ---
-        self.yellow_light_timer = 0
-        self.green_light_timer = 0
-        self.low_density_timer = 0 # NEW: Timer for the green light grace period
-        self.right_turn_red_timer = 0 # NEW: Timer for the right turn early red
-        self.ambulance_disappeared_frames = 0
+    def _update_lights_for_phase(self):
+        """Helper function to set the light colors based on the current phase."""
+        if self.current_phase == 'NS_GREEN':
+            self.light_states['north'] = 'GREEN'
+            self.light_states['south'] = 'GREEN'
+            self.light_states['east'] = 'RED'
+            self.light_states['west'] = 'RED'
+        elif self.current_phase == 'NS_YELLOW':
+            self.light_states['north'] = 'YELLOW'
+            self.light_states['south'] = 'YELLOW'
+            self.light_states['east'] = 'RED'
+            self.light_states['west'] = 'RED'
+        elif self.current_phase == 'EW_GREEN':
+            self.light_states['north'] = 'RED'
+            self.light_states['south'] = 'RED'
+            self.light_states['east'] = 'GREEN'
+            self.light_states['west'] = 'GREEN'
+        elif self.current_phase == 'EW_YELLOW':
+            self.light_states['north'] = 'RED'
+            self.light_states['south'] = 'RED'
+            self.light_states['east'] = 'YELLOW'
+            self.light_states['west'] = 'YELLOW'
 
-        # --- Alerting ---
-        self.alert_sent = False
-        self.density_alert_sent = False
-        self.event_messages = collections.deque(maxlen=10) # For web app notifications
-
-        # --- State Machine Mapping ---
-        self.state_handlers = {
-            'RED': self._handle_state_red,    # Logic for when the main light is RED
-            'GREEN': self._handle_state_green,  # Logic for when the main light is GREEN
-            'YELLOW': self._handle_state_yellow, # Logic for when the main light is YELLOW
-        }
-
-        # --- NEW: Lane Management ---
-        self.current_green_lane = None
-        self.last_green_time = {lane: 0 for lane in constants.LANES}
-
-    def update_detection_results(self, lane, vehicle_count, ambulance_detected):
-        """Updates the system's state based on the latest video frame analysis."""
-        self.density_per_lane[lane] = vehicle_count
-        self.ambulance_in_lane[lane] = ambulance_detected
-        self.high_density_in_lane[lane] = vehicle_count >= constants.HIGH_DENSITY_THRESHOLD
- 
     def tick(self):
-        """Executes one cycle of the state machine logic."""
-        # --- THE DEFINITIVE FIX ---
-        # If the system is in manual override, the state machine must not run at all.
-        # All state changes are handled exclusively by the 'manual_override' endpoint.
-        if self.manual_override:
-            return
+        """
+        Executes one cycle of the timer-based logic.
+        This function should be called repeatedly in your main loop.
+        """
+        # Calculate how long the current phase has been active
+        time_in_phase = time.time() - self.phase_timer
 
-        # --- NEW 4-WAY LOGIC ---
-        # The state of the active phase determines the overall state. We'll use the first lane of the phase.
-        active_lane = self.phase_map[self.active_phase][0]
-        main_light_current_state = self.light_states.get(active_lane, 'RED')
-        main_light_next_state = self.state_handlers[main_light_current_state]()
+        # --- State Machine Logic ---
+        if self.current_phase == 'NS_GREEN':
+            # If the green light duration is over, switch to yellow
+            if time_in_phase > constants.GREEN_LIGHT_DURATION_DENSITY:
+                self.current_phase = 'NS_YELLOW'
+                self.phase_timer = time.time() # Reset the timer for the new phase
 
-        # If the state changes, update all lights in the current phase.
-        if main_light_current_state == 'RED' and main_light_next_state == 'GREEN':
-            self._start_green_light_cycle()
-            for lane in self.phase_map[self.active_phase]:
-                self.light_states[lane] = 'GREEN'
+        elif self.current_phase == 'NS_YELLOW':
+            # If the yellow light duration is over, switch to the next phase (EW_GREEN)
+            if time_in_phase > constants.YELLOW_LIGHT_DURATION:
+                self.current_phase = 'EW_GREEN'
+                self.phase_timer = time.time()
 
-        elif main_light_current_state == 'GREEN' and main_light_next_state == 'YELLOW':
-            self.yellow_light_timer = self._get_time_ms()
-            self.low_density_timer = 0
-            self.right_turn_red_timer = 0
-            for lane in self.phase_map[self.active_phase]:
-                self.light_states[lane] = 'YELLOW'
+        elif self.current_phase == 'EW_GREEN':
+            # If the green light duration is over, switch to yellow
+            if time_in_phase > constants.GREEN_LIGHT_DURATION_DENSITY:
+                self.current_phase = 'EW_YELLOW'
+                self.phase_timer = time.time()
 
-        elif main_light_current_state == 'YELLOW' and main_light_next_state == 'RED':
-            # The phase is over, switch to the other phase and set all its lights to RED.
-            for lane in self.phase_map[self.active_phase]:
-                self.light_states[lane] = 'RED'
-            self.active_phase = 'EW' if self.active_phase == 'NS' else 'NS'
+        elif self.current_phase == 'EW_YELLOW':
+            # If the yellow light duration is over, switch back to the first phase (NS_GREEN)
+            if time_in_phase > constants.YELLOW_LIGHT_DURATION:
+                self.current_phase = 'NS_GREEN'
+                self.phase_timer = time.time()
 
-        # --- NEW: Update Traffic State Logic ---
-        self.update_traffic_state()
+        # After determining the new phase, update the light colors
+        self._update_lights_for_phase()
 
-    def _get_time_ms(self):
-        """Returns the current time in milliseconds."""
-        return time.time() * 1000
-
-    def set_auto_mode(self):
-        """Resets the system to automatic control, initiating a safe transition."""
-        self.manual_override = False
-        self.event_messages.append("🕹️ Manual Override Disabled. Resuming Auto.")
-        # Force a transition to YELLOW to safely re-enter the automatic cycle
-        for lane in self.light_states:
-            self.light_states[lane] = 'YELLOW'
-        self.yellow_light_timer = self._get_time_ms()
-        # --- THE DEFINITIVE FIX ---
-        # Reset all stateful flags to ensure a clean start for the auto-cycle.
-        self.alert_sent = False
-        self.density_alert_sent = False
-        self.siren_heard = False
-
-    # --- State Handler Methods ---
-
-    def _start_green_light_cycle(self):
-        """Helper to handle logic when turning a light green."""
-        self.green_light_timer = self._get_time_ms()
-        if self.siren_heard and not self.alert_sent:
-            msg = "🚨 SIREN DETECTED! Turning signal GREEN."
-            self.event_messages.append(msg)
-            send_alert(msg)
-            self.alert_sent = True
-        elif any(self.high_density_in_lane[lane] for lane in self.phase_map[self.active_phase]) and not self.density_alert_sent:
-            msg = f"🚗 High traffic in {self.active_phase} phase! Turning signal GREEN."
-            self.event_messages.append(msg)
-            send_alert(msg)
-            self.density_alert_sent = True
-
-    def _handle_state_red(self):
-        """Determines the next state from RED. Returns 'GREEN' or 'RED'."""
-        # Check for events in the *inactive* phase to decide if we should switch.
-        inactive_phase = 'EW' if self.active_phase == 'NS' else 'NS'
-        
-        # An ambulance in an inactive red-light lane is the highest priority event.
-        ambulance_waiting = any(self.ambulance_in_lane[lane] for lane in self.phase_map[inactive_phase])
-        if ambulance_waiting:
-            return 'GREEN' # This will trigger a phase change in tick()
-
-        # Check for high density in the inactive phase.
-        density_waiting = any(self.high_density_in_lane[lane] for lane in self.phase_map[inactive_phase])
-        event_detected = self.siren_heard or density_waiting
-        if event_detected:
-            return 'GREEN'
-        return 'RED'
-
-    def _handle_state_green(self):
-        """Determines the next state from GREEN. Returns 'YELLOW' or 'GREEN'."""
-        # Priority 1: An ambulance in an opposing lane forces a switch.
-        inactive_phase = 'EW' if self.active_phase == 'NS' else 'NS'
-        ambulance_waiting = any(self.ambulance_in_lane[lane] for lane in self.phase_map[inactive_phase])
-        if ambulance_waiting:
-            self.event_messages.append(f"🚑 Ambulance detected in {inactive_phase} phase! Switching lights.")
-            return 'YELLOW'
-
-        # Priority 1.5: If the green light has been on for its max duration, switch.
-        # This prevents a phase from staying green forever if density remains high.
-        if self._get_time_ms() - self.green_light_timer > constants.GREEN_LIGHT_DURATION_DENSITY:
-            self.event_messages.append(f"🚦 Max green time for {self.active_phase} reached. Switching.")
-            return 'YELLOW'
-
-        # Priority 2: High-Density Logic
-        if self.density_alert_sent:
-            # Stay green as long as there is density in the current phase.
-            if any(self.high_density_in_lane[lane] for lane in self.phase_map[self.active_phase]):
-                self.low_density_timer = 0 # Reset grace period while density is high
-                self.right_turn_red_timer = 0 # Also reset the right turn timer
-                return 'GREEN'
-            
-            # Density has dropped, start the grace period timer.
-            if self.low_density_timer == 0:
-                self.low_density_timer = self._get_time_ms()
-            
-            # If grace period has passed, it's time to turn yellow.
-            if self._get_time_ms() - self.low_density_timer > constants.GREEN_LIGHT_GRACE_PERIOD:
-                self.event_messages.append("🚦 Traffic has cleared. Returning to RED.")
-                return 'YELLOW'
-            
-            return 'GREEN' # Stay green during the grace period
-
-        # Fallback: If the state is GREEN but no event (siren or density) is active,
-        # transition to YELLOW to safely return to RED.
-        return 'YELLOW'
-
-    def _handle_state_yellow(self):
-        """Determines the next state from YELLOW. Returns 'RED' or 'YELLOW'."""
-        if self._get_time_ms() - self.yellow_light_timer > constants.YELLOW_LIGHT_DURATION:
-            return 'RED'
-        return 'YELLOW'
+    # --- Unused Functions from previous code ---
+    # We keep 'draw_lights_on_frame' for the GUI, but the rest are not needed for this logic.
 
     def draw_lights_on_frame(self, frame, lane_name):
-        """
-        Draws the current state of the traffic light for a specific lane onto its frame.
-        """
+        """Draws the current traffic light state onto a frame."""
         if frame is None:
             return None
-
-        # Position for the light indicator on the top-right of the frame
-        # (frame_width - margin, margin_from_top)
-        pos = (constants.RESIZE_WIDTH - 30, 30)
-        
-        # Get the color for the specified lane
-        if lane_name in self.light_states:
-            state = self.light_states[lane_name]
-            color = self.color_map.get(state, (255, 255, 255)) # Default to white
-            cv2.circle(frame, pos, 15, color, -1) # Draw a filled circle
-
+        pos = (frame.shape[1] - 30, 30)
+        state = self.light_states.get(lane_name, 'RED')
+        color = self.color_map.get(state, (255, 255, 255))
+        cv2.circle(frame, pos, 15, color, -1)
         return frame
 
-    # --- NEW: Lane Management Methods ---
-
-    def calculate_lane_priority(self, lane):
-        """Calculate priority score for a lane based on multiple factors"""
-        score = 0
-        
-        # Base density score (0-100)
-        score += self.density_per_lane[lane] * 10
-        
-        # Wait time bonus (prevent starvation)
-        if lane != self.current_green_lane:
-            wait_time = time.time() - self.last_green_time.get(lane, 0)
-            score += min(wait_time * 5, 50)  # Max 50 points for waiting
-            
-        # Emergency vehicle priority
-        if self.siren_heard and self.emergency_vehicle_lane == lane:
-            score += 1000  # Highest priority for emergency vehicles
-            
-        # Heavy congestion bonus
-        if self.density_per_lane[lane] > 0.8:  # 80% density
-            score += 30
-            
-        return score
-
-    def update_traffic_state(self):
-        """Main logic to determine which lane gets green light"""
-        # Calculate scores for all lanes
-        lane_scores = {
-            lane: self.calculate_lane_priority(lane) 
-            for lane in self.density_per_lane.keys()
-        }
-        
-        # Get lane with highest priority
-        next_green_lane = max(lane_scores.items(), key=lambda x: x[1])[0]
-        
-        # Minimum green light duration (15 seconds)
-        if time.time() - self.green_light_timer < 15 and self.current_green_lane:
-            return self.current_green_lane
-            
-        # Switch to new lane if priority is significantly higher
-        if (self.current_green_lane is None or 
-            lane_scores[next_green_lane] > lane_scores[self.current_green_lane] * 1.2):
-            self.current_green_lane = next_green_lane
-            self.green_light_timer = time.time()
-            self.last_green_time[next_green_lane] = time.time()
-            
-        return self.current_green_lane
+    def update_detection_results(self, lane, vehicle_count, ambulance_detected):
+        # This function is not used in the timer-based logic, but we keep it
+        # to prevent errors if other parts of the code still call it.
+        pass
